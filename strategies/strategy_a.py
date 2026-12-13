@@ -37,6 +37,8 @@ import logging
 import os
 from datetime import datetime, timezone
 
+from paper_costs import calc_costs
+
 log = logging.getLogger(__name__)
 
 # Όταν το bot τρέχει live, το deps["lock"] είναι το per-strategy RLock που
@@ -103,6 +105,7 @@ def check_position(deps, state, price):
     if not pos.get("phase2_done") and progress >= cfg["phase2_progress"]:
         pqty = round(pos["qty"] * cfg["phase2_close_pct"], 4)
         ppnl = round(((price - entry) if is_long else (entry - price)) * pqty, 2)
+        ppnl = calc_costs(pqty, entry, price, ppnl)["net"]   # NET μετά fees+slippage
         with lock:
             pos["qty"] = round(pos["qty"] - pqty, 4); pos["phase2_done"] = True
             state["pnl_total"] = round(state["pnl_total"] + ppnl, 2)

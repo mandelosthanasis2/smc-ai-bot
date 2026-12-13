@@ -151,6 +151,25 @@ def init_db():
                     ai_shadow_mode BOOLEAN DEFAULT TRUE
             """)
 
+            # Migration: paper P&L με fees/slippage. `pnl` = NET· τα υπόλοιπα για έλεγχο.
+            # result VARCHAR(4) → (12) ώστε να χωράει "BREAK EVEN" (πριν το INSERT αποτύγχανε).
+            # Επαναλήψιμο: το widening και τα ADD COLUMN IF NOT EXISTS είναι idempotent·
+            # τα παλιά rows μένουν ως έχουν, οι νέες στήλες = NULL γι' αυτά.
+            # SAVEPOINT: αν αποτύχει αυτό το μπλοκ, γίνεται log και rollback ΜΟΝΟ αυτού —
+            # οι υπόλοιπες migrations (και η εκκίνηση του bot) συνεχίζουν κανονικά.
+            cur.execute("SAVEPOINT paper_costs_migration")
+            try:
+                cur.execute("ALTER TABLE trades ALTER COLUMN result TYPE VARCHAR(12)")
+                cur.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS qty        NUMERIC(18,6)")
+                cur.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS sl         NUMERIC(12,2)")
+                cur.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS opened_at  VARCHAR(20)")
+                cur.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS gross_pnl  NUMERIC(12,2)")
+                cur.execute("ALTER TABLE trades ADD COLUMN IF NOT EXISTS fees       NUMERIC(12,2)")
+                cur.execute("RELEASE SAVEPOINT paper_costs_migration")
+            except Exception as e:
+                log.error(f"init_db: paper-costs migration failed (bot συνεχίζει): {e}")
+                cur.execute("ROLLBACK TO SAVEPOINT paper_costs_migration")
+
             # Migration: επέκταση strategy column για multi-char names (CM, etc.)
             cur.execute("ALTER TABLE bot_state ALTER COLUMN strategy TYPE VARCHAR(4)")
             cur.execute("ALTER TABLE trades    ALTER COLUMN strategy TYPE VARCHAR(4)")
@@ -641,38 +660,67 @@ def db_save_state(strategy: str, state: dict, user_id: int = 1):
         conn.close()
 
 def db_save_trade(strategy: str, trade: dict, user_id: int = 1):
+    """
+    Αποθηκεύει ένα κλειστό trade. ΔΕΝ ρίχνει ποτέ exception προς τον caller:
+    αν το INSERT αποτύχει, γίνεται log και το κλείσιμο θέσης συνεχίζει κανονικά.
+    Αν λείπουν οι νέες στήλες (migration δεν έτρεξε), ξαναδοκιμάζει με τις παλιές.
+    """
     conn = get_conn()
     if not conn: return
+    base = (
+        user_id, strategy,
+        trade.get("type"),
+        trade.get("entry"),
+        trade.get("close"),
+        trade.get("pnl"),
+        trade.get("result"),
+        trade.get("note", ""),
+        trade.get("divergence", False),
+        trade.get("news_score", 0),
+        trade.get("time", ""),
+        trade.get("ai_action"),
+        trade.get("ai_confidence"),
+        trade.get("ai_reasoning"),
+        trade.get("ai_shadow_mode", True),
+    )
+    extra = (trade.get("qty"), trade.get("sl"), trade.get("opened_at"),
+             trade.get("gross_pnl"), trade.get("fees"))
     try:
-        with conn.cursor() as cur:
-            cur.execute("""
-                INSERT INTO trades
-                    (user_id, strategy, type, entry, close, pnl, result, note,
-                     divergence, news_score, trade_time,
-                     ai_action, ai_confidence, ai_reasoning, ai_shadow_mode)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """, (
-                user_id, strategy,
-                trade.get("type"),
-                trade.get("entry"),
-                trade.get("close"),
-                trade.get("pnl"),
-                trade.get("result"),
-                trade.get("note", ""),
-                trade.get("divergence", False),
-                trade.get("news_score", 0),
-                trade.get("time", ""),
-                trade.get("ai_action"),
-                trade.get("ai_confidence"),
-                trade.get("ai_reasoning"),
-                trade.get("ai_shadow_mode", True),
-            ))
-        conn.commit()
+        try:
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO trades
+                        (user_id, strategy, type, entry, close, pnl, result, note,
+                         divergence, news_score, trade_time,
+                         ai_action, ai_confidence, ai_reasoning, ai_shadow_mode,
+                         qty, sl, opened_at, gross_pnl, fees)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                            %s, %s, %s, %s, %s)
+                """, base + extra)
+            conn.commit()
+        except Exception as e:
+            log.error(f"db_save_trade [{strategy}] error: {e} — retry χωρίς τις νέες στήλες")
+            conn.rollback()
+            with conn.cursor() as cur:
+                cur.execute("""
+                    INSERT INTO trades
+                        (user_id, strategy, type, entry, close, pnl, result, note,
+                         divergence, news_score, trade_time,
+                         ai_action, ai_confidence, ai_reasoning, ai_shadow_mode)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """, base)
+            conn.commit()
     except Exception as e:
         log.error(f"db_save_trade [{strategy}] error: {e}")
-        conn.rollback()
+        try:
+            conn.rollback()
+        except Exception:
+            pass
     finally:
-        conn.close()
+        try:
+            conn.close()
+        except Exception:
+            pass
 
 
 def db_save_trade_ai(trade_id_or_latest: str, strategy: str, ai_action: str,

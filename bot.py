@@ -18,6 +18,7 @@ from collections import deque
 from datetime import datetime, timezone
 import anthropic
 from config import *
+from paper_costs import cost_fields
 from database import init_db, seed_if_empty, db_load_state, db_save_state, db_save_trade, db_get_user_ai_settings
 
 # ── AI Validator ─────────────────────────────────────────────────
@@ -1552,7 +1553,9 @@ def live_reconciler():
 def finalize_trade_a(price, result, note=""):
     pos = state["position"]
     if not pos: return
-    pnl = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price)) * pos["qty"], 2)
+    gross = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price)) * pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross)   # pnl = NET (fees+slippage)
+    pnl = cf["pnl"]
     # BREAK EVEN: δεν μετράει ούτε win ούτε loss
     trade = {
         "type": pos["type"], "entry": pos["entry"], "close": price,
@@ -1565,6 +1568,7 @@ def finalize_trade_a(price, result, note=""):
         "ai_reasoning": pos.get("ai_reasoning", ""),
         "ai_shadow_mode": pos.get("ai_shadow", False),
     }
+    trade.update(cf)
     with state_lock:
         state["pnl_total"] = round(state["pnl_total"] + pnl, 2)
         state["balance"]   = round(state["balance"]   + pnl, 2)
@@ -1598,7 +1602,9 @@ def finalize_trade_b(price, result, note="", pos=None):
     if pos is None:
         pos = state_b.get("position")
     if not pos: return
-    pnl = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price))*pos["qty"], 2)
+    gross = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price))*pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross)   # pnl = NET (fees+slippage)
+    pnl = cf["pnl"]
     trade_b = {
         "type": pos["type"], "entry": pos["entry"], "close": price,
         "pnl": pnl, "result": result,
@@ -1609,6 +1615,7 @@ def finalize_trade_b(price, result, note="", pos=None):
         "ai_reasoning": pos.get("ai_reasoning", ""),
         "ai_shadow_mode": pos.get("ai_shadow", False),
     }
+    trade_b.update(cf)
     with state_lock_b:
         state_b["pnl_total"] = round(state_b["pnl_total"]+pnl, 2)
         state_b["balance"]   = round(state_b["balance"]  +pnl, 2)
@@ -1688,10 +1695,14 @@ def finalize_trade_c(price, result, note="", close_exchange=True, pnl_override=N
             return
     # pnl_override: το realized pnl του exchange (από openAvgPrice, με slippage)
     # — πιο σωστό από τον δικό μας υπολογισμό με entry=signal price. Μόνο live.
+    # LIVE (pnl_override ή live θέση): ΑΜΕΤΑΒΛΗΤΟ. PAPER: net μετά fees+slippage.
+    is_live_close = pnl_override is not None or bool(pos.get("live"))
     if pnl_override is not None:
-        pnl = round(pnl_override, 2)
+        gross = round(pnl_override, 2)
     else:
-        pnl = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price))*pos["qty"], 2)
+        gross = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price))*pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross, apply_costs=not is_live_close)
+    pnl = cf["pnl"]
     # BREAK EVEN: δεν μετράει
     trade_c = {
         "type": pos["type"], "entry": pos["entry"], "close": price,
@@ -1703,6 +1714,7 @@ def finalize_trade_c(price, result, note="", close_exchange=True, pnl_override=N
         "ai_reasoning": pos.get("ai_reasoning", ""),
         "ai_shadow_mode": pos.get("ai_shadow", False),
     }
+    trade_c.update(cf)
     with state_lock_c:
         state_c["pnl_total"] = round(state_c["pnl_total"]+pnl, 2)
         state_c["balance"]   = round(state_c["balance"]  +pnl, 2)
@@ -1772,7 +1784,9 @@ def run_strategy_b():
 def finalize_trade_d(price, result, note=""):
     pos = state_d["position"]
     if not pos: return
-    pnl = round(((price - pos["entry"]) if pos["type"] == "LONG" else (pos["entry"] - price)) * pos["qty"], 2)
+    gross = round(((price - pos["entry"]) if pos["type"] == "LONG" else (pos["entry"] - price)) * pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross)   # pnl = NET (fees+slippage)
+    pnl = cf["pnl"]
     trade_d = {
         "type":       pos["type"],
         "entry":      pos["entry"],
@@ -1787,6 +1801,7 @@ def finalize_trade_d(price, result, note=""):
         "ai_reasoning":  pos.get("ai_reasoning", ""),
         "ai_shadow_mode": pos.get("ai_shadow", False),
     }
+    trade_d.update(cf)
     with state_lock_d:
         state_d["pnl_total"] = round(state_d["pnl_total"] + pnl, 2)
         state_d["balance"]   = round(state_d["balance"]   + pnl, 2)
@@ -1809,7 +1824,9 @@ def finalize_trade_d(price, result, note=""):
 def finalize_trade_cm(price, result, note=""):
     pos = state_cm["position"]
     if not pos: return
-    pnl = round(((price - pos["entry"]) if pos["type"] == "LONG" else (pos["entry"] - price)) * pos["qty"], 2)
+    gross = round(((price - pos["entry"]) if pos["type"] == "LONG" else (pos["entry"] - price)) * pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross)   # pnl = NET (fees+slippage)
+    pnl = cf["pnl"]
     trade_cm = {
         "type":       pos["type"],
         "entry":      pos["entry"],
@@ -1824,6 +1841,7 @@ def finalize_trade_cm(price, result, note=""):
         "ai_reasoning":  pos.get("ai_reasoning", ""),
         "ai_shadow_mode": pos.get("ai_shadow", False),
     }
+    trade_cm.update(cf)
     with state_lock_cm:
         state_cm["pnl_total"] = round(state_cm["pnl_total"] + pnl, 2)
         state_cm["balance"]   = round(state_cm["balance"]   + pnl, 2)
@@ -1846,6 +1864,10 @@ def finalize_trade_cm(price, result, note=""):
 def finalize_partial_cm(close_price, partial_qty, partial_pnl, note=""):
     """Καταγράφει partial close (TP1 50%) — κρατάει τη θέση ανοιχτή."""
     pos = state_cm["position"]
+    # partial_pnl = gross του partial· το pnl που καταγράφεται/μπαίνει στο balance = NET.
+    cf = (cost_fields(pos, close_price, partial_pnl, qty=partial_qty)
+          if pos else {"pnl": round(partial_pnl, 2)})
+    partial_pnl = cf["pnl"]
     trade_cm = {
         "type":   pos["type"] if pos else "",
         "entry":  pos["entry"] if pos else 0,
@@ -1856,6 +1878,7 @@ def finalize_partial_cm(close_price, partial_qty, partial_pnl, note=""):
         "divergence": False,
         "note":   note,
     }
+    trade_cm.update(cf)
     with state_lock_cm:
         state_cm["balance"]   = round(state_cm["balance"]   + partial_pnl, 2)
         state_cm["pnl_total"] = round(state_cm["pnl_total"] + partial_pnl, 2)
@@ -1897,7 +1920,9 @@ def run_strategy_cm():
 def finalize_trade_smc(price, result, note=""):
     pos = state_smc["position"]
     if not pos: return
-    pnl = round(((price - pos["entry"]) if pos["type"] == "LONG" else (pos["entry"] - price)) * pos["qty"], 2)
+    gross = round(((price - pos["entry"]) if pos["type"] == "LONG" else (pos["entry"] - price)) * pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross)   # pnl = NET (fees+slippage)
+    pnl = cf["pnl"]
     trade_smc = {
         "type":       pos["type"],
         "entry":      pos["entry"],
@@ -1912,6 +1937,7 @@ def finalize_trade_smc(price, result, note=""):
         "ai_reasoning":  pos.get("ai_reasoning", ""),
         "ai_shadow_mode": pos.get("ai_shadow", False),
     }
+    trade_smc.update(cf)
     with state_lock_smc:
         state_smc["pnl_total"] = round(state_smc["pnl_total"] + pnl, 2)
         state_smc["balance"]   = round(state_smc["balance"]   + pnl, 2)
@@ -1934,6 +1960,10 @@ def finalize_trade_smc(price, result, note=""):
 def finalize_partial_smc(close_price, partial_qty, partial_pnl, note=""):
     """Καταγράφει partial close (TP1 50%) — κρατάει τη θέση ανοιχτή."""
     pos = state_smc["position"]
+    # partial_pnl = gross του partial· το pnl που καταγράφεται/μπαίνει στο balance = NET.
+    cf = (cost_fields(pos, close_price, partial_pnl, qty=partial_qty)
+          if pos else {"pnl": round(partial_pnl, 2)})
+    partial_pnl = cf["pnl"]
     trade_smc = {
         "type":   pos["type"] if pos else "",
         "entry":  pos["entry"] if pos else 0,
@@ -1944,6 +1974,7 @@ def finalize_partial_smc(close_price, partial_qty, partial_pnl, note=""):
         "divergence": pos.get("has_confluence", False) if pos else False,
         "note":   note,
     }
+    trade_smc.update(cf)
     with state_lock_smc:
         state_smc["balance"]   = round(state_smc["balance"]   + partial_pnl, 2)
         state_smc["pnl_total"] = round(state_smc["pnl_total"] + partial_pnl, 2)
@@ -1988,12 +2019,15 @@ def check_position_d(price):
             # Close 50% of position at TP1
             partial_qty = round(pos["qty"] * 0.5, 6)
             partial_pnl = round(((tp1 - entry) if is_long else (entry - tp1)) * partial_qty, 2)
+            cf = cost_fields(pos, tp1, partial_pnl, qty=partial_qty)   # pnl = NET
+            partial_pnl = cf["pnl"]
             trade_d = {
                 "type": pos["type"], "entry": entry, "close": tp1,
                 "pnl": partial_pnl, "result": "WIN",
                 "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
                 "divergence": pos.get("has_confluence", False), "note": "TP1 (50%)",
             }
+            trade_d.update(cf)
             with state_lock_d:
                 state_d["balance"]   = round(state_d["balance"]   + partial_pnl, 2)
                 state_d["pnl_total"] = round(state_d["pnl_total"] + partial_pnl, 2)
