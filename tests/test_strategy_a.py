@@ -84,9 +84,11 @@ class TestFourPhaseExit:
         pos = fresh_state["position"]
         assert pos["phase2_done"] is True
         assert pos["qty"] == pytest.approx(0.70)          # 30% closed
-        # partial PnL = (100_700 - 100_000) * 0.30 = 210, credited directly
-        assert fresh_state["balance"] == pytest.approx(10_210.0)
-        assert fresh_state["pnl_total"] == pytest.approx(210.0)
+        # gross partial = (100_700 - 100_000) * 0.30 = 210. Credited NET:
+        # fees 0.06% + slippage 0.01% per side on (0.3·100_000 + 0.3·100_700 = 60_210)
+        # → 36.13 + 6.02 → net 167.85
+        assert fresh_state["balance"] == pytest.approx(10_167.85)
+        assert fresh_state["pnl_total"] == pytest.approx(167.85)
 
     def test_phase3_activates_trailing_floored_at_tp(self, fresh_state):
         fresh_state["position"] = _open_long(phase1_done=True, phase2_done=True)

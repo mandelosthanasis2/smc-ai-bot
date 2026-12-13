@@ -464,6 +464,7 @@ def _execute_entry(deps, state, entry, cm):
             "tp1":   entry["tp1"],
             "tp2":   entry["tp2"],
             "qty":   qty,
+            "time":  datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             "trailing_active": False,
             "phase1_done":     False,
             "ai_action":     ai_action,

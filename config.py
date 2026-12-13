@@ -48,6 +48,9 @@ RISK_PER_TRADE = 0.02   # 2% risk per trade (Strategies A / C / SMC / CM)
 # higher pushed max drawdown past ~25% / margin-call territory). Kept separate
 # from the global RISK_PER_TRADE so tuning B never silently changes the others.
 RISK_PER_TRADE_B = 0.005   # 0.5% base risk per B trade (×2 → 1% on divergence)
+# Paper-P&L costs, per side (applied on entry AND exit notional). Change here only.
+TAKER_FEE = 0.0006   # 0.06% taker fee per side (Bitget futures)
+SLIPPAGE  = 0.0001   # 0.01% assumed slippage per side
 LEVERAGE = int(os.environ.get("LEVERAGE", 1))
 
 # ── SMC STRATEGY RULES ───────────────────────────────────────────
