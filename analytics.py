@@ -77,11 +77,16 @@ def calc_stats(trades: list, initial_balance: float = 10000.0) -> dict:
                          "shadow_trades":0,"active_trades":0,"skip_correct":0},
         }
 
+    # PARTIAL (π.χ. CM TP1 50%) = μέρος ανοιχτής θέσης, όχι ξεχωριστό trade:
+    # το PnL του μετράει (balance/equity/PnL), αλλά ΔΕΝ μετράει σε win rate / πλήθος.
+    pnl_trades = trades
+    trades = [t for t in trades if t["result"] != "PARTIAL"]
+
     wins   = [t for t in trades if t["result"] == "WIN" and float(t["pnl"] or 0) > 0]
     losses = [t for t in trades if t["result"] == "LOSS"]
     total  = len(trades)
 
-    pnls = [float(t["pnl"] or 0) for t in trades]
+    pnls = [float(t["pnl"] or 0) for t in pnl_trades]
     win_pnls  = [p for p in pnls if p > 0]
     loss_pnls = [p for p in pnls if p < 0]
 
@@ -97,7 +102,7 @@ def calc_stats(trades: list, initial_balance: float = 10000.0) -> dict:
     equity_curve = [{"trade": 0, "balance": balance, "time": "Start"}]
     peak = balance
     max_dd = 0
-    for i, t in enumerate(trades):
+    for i, t in enumerate(pnl_trades):
         balance = round(balance + float(t["pnl"] or 0), 2)
         equity_curve.append({
             "trade": i + 1,
@@ -117,7 +122,8 @@ def calc_stats(trades: list, initial_balance: float = 10000.0) -> dict:
     pnl_by_hour = {str(h): {"pnl": 0, "trades": 0, "wins": 0, "win_rate": 0} for h in range(24)}
     pnl_by_day  = {str(d): {"pnl": 0, "trades": 0, "wins": 0, "win_rate": 0, "name": DAY_NAMES[d]} for d in range(7)}
 
-    for t in trades:
+    for t in pnl_trades:
+        is_trade = t["result"] != "PARTIAL"   # PARTIAL: μόνο PnL, όχι trade/win
         try:
             time_str = str(t["time"] or "")
             if len(time_str) >= 13:
@@ -125,7 +131,7 @@ def calc_stats(trades: list, initial_balance: float = 10000.0) -> dict:
             else:
                 hour = "0"
             pnl_by_hour[hour]["pnl"]    = round(pnl_by_hour[hour]["pnl"] + float(t["pnl"] or 0), 2)
-            pnl_by_hour[hour]["trades"] += 1
+            pnl_by_hour[hour]["trades"] += is_trade
             if t["result"] == "WIN":
                 pnl_by_hour[hour]["wins"] += 1
 
@@ -136,7 +142,7 @@ def calc_stats(trades: list, initial_balance: float = 10000.0) -> dict:
                     dt  = datetime.strptime(time_str[:10], "%Y-%m-%d")
                     dow = str(dt.weekday())  # 0=Monday
                     pnl_by_day[dow]["pnl"]    = round(pnl_by_day[dow]["pnl"] + float(t["pnl"] or 0), 2)
-                    pnl_by_day[dow]["trades"] += 1
+                    pnl_by_day[dow]["trades"] += is_trade
                     if t["result"] == "WIN":
                         pnl_by_day[dow]["wins"] += 1
                 except Exception:
@@ -168,7 +174,7 @@ def calc_stats(trades: list, initial_balance: float = 10000.0) -> dict:
     import math
     daily_returns = []
     running = initial_balance
-    for t in trades:
+    for t in pnl_trades:
         pnl = float(t["pnl"] or 0)
         ret = pnl / running if running > 0 else 0
         daily_returns.append(ret)

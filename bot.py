@@ -11,6 +11,7 @@ import copy
 import time
 import logging
 import threading
+import functools
 import requests
 import feedparser
 import websocket
@@ -19,6 +20,7 @@ from datetime import datetime, timezone
 import anthropic
 from config import *
 from paper_costs import cost_fields
+from paper_sizing import apply_leverage_cap
 from database import init_db, seed_if_empty, db_load_state, db_save_state, db_save_trade, db_get_user_ai_settings
 
 # ── AI Validator ─────────────────────────────────────────────────
@@ -1060,10 +1062,23 @@ def get_balance_a():
         return bal
     except (KeyError, TypeError, ValueError): return state["balance"]
 
-def calc_qty(balance, risk_pct, entry, sl):
+def _risk_qty(balance, risk_pct, entry, sl):
+    """Καθαρό risk-based qty (χωρίς όριο μόχλευσης). Το χρησιμοποιεί και το LIVE C,
+    που έχει δικό του leverage cap (prepare_live_size / LIVE_LEVERAGE_CAP)."""
     risk_dist = abs(entry - sl)
     if risk_dist <= 0: return MIN_ORDER_QTY
     return max(round((balance * risk_pct) / risk_dist, 4), MIN_ORDER_QTY)
+
+def cap_paper_leverage(qty, balance, entry, strategy="?"):
+    """Paper όριο μόχλευσης: qty × entry ≤ balance × MAX_LEVERAGE. Log αν κόψει."""
+    capped, hit = apply_leverage_cap(qty, balance, entry, MAX_LEVERAGE)
+    if hit:
+        log.warning(f"[RISK][{strategy}] leverage cap {MAX_LEVERAGE}x: qty {qty:.4f} → {capped:.4f} "
+                    f"(notional ${qty * entry:,.0f} → ${capped * entry:,.0f} | balance ${balance:,.2f})")
+    return capped
+
+def calc_qty(balance, risk_pct, entry, sl, strategy="?"):
+    return cap_paper_leverage(_risk_qty(balance, risk_pct, entry, sl), balance, entry, strategy)
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1266,7 +1281,7 @@ def _live_calc_qty_c(balance, risk_pct, entry, sl):
     if real_bal is None:
         log.error("[LIVE][C] no real balance — refusing to size (no paper fallback)")
         return 0.0
-    raw = calc_qty(real_bal, risk_pct, entry, sl)
+    raw = _risk_qty(real_bal, risk_pct, entry, sl)
     res = prepare_live_size(raw, entry, sl, real_bal)
     return res[0] if res else 0.0
 
@@ -1459,7 +1474,7 @@ def c_order_deps():
     truth για το live/paper της C — το χρησιμοποιεί το webhook (main.py)."""
     if resolve_strategy_mode("C") == "LIVE":
         return place_order_live_c, _live_calc_qty_c, True
-    return place_order_paper, calc_qty, False
+    return place_order_paper, functools.partial(calc_qty, strategy="C"), False
 
 
 # ── Live reconciler — πηγή αλήθειας το exchange· εξαλείφει ghosts ───────────
@@ -1659,7 +1674,7 @@ def run_strategy_a():
         "detect_divergence":   detect_divergence,
         "find_4h_sr":          find_4h_sr,
         "get_balance":         get_balance_a,
-        "calc_qty":            calc_qty,
+        "calc_qty":            functools.partial(calc_qty, strategy="A"),
         "place_order":         place_order_paper,
         "place_order_live":    place_order_live,
         "close_position_live": close_position_live,
@@ -1760,7 +1775,7 @@ def run_strategy_b():
         "get_candles":       get_candles,
         "build_1h_box":      build_1h_box,
         "detect_divergence": detect_divergence_b,   # B-specific causal ±5 swings
-        "calc_qty":          calc_qty,
+        "calc_qty":          functools.partial(calc_qty, strategy="B"),
         "calc_rsi":          rt._calc_rsi,           # RSI επί κλειστών κεριών (entry)
         "place_order":       place_order_paper,
         "place_order_live":  place_order_live,
@@ -1873,7 +1888,9 @@ def finalize_partial_cm(close_price, partial_qty, partial_pnl, note=""):
         "entry":  pos["entry"] if pos else 0,
         "close":  close_price,
         "pnl":    partial_pnl,
-        "result": "WIN",
+        # PARTIAL: μέρος της ίδιας θέσης — ΟΧΙ ξεχωριστό WIN. Δεν αλλάζει wins/losses
+        # και δεν μετράει στο win rate· το PnL μετράει κανονικά στο balance.
+        "result": "PARTIAL",
         "time":   datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
         "divergence": False,
         "note":   note,
@@ -1882,7 +1899,6 @@ def finalize_partial_cm(close_price, partial_qty, partial_pnl, note=""):
     with state_lock_cm:
         state_cm["balance"]   = round(state_cm["balance"]   + partial_pnl, 2)
         state_cm["pnl_total"] = round(state_cm["pnl_total"] + partial_pnl, 2)
-        state_cm["wins"]     += 1
         state_cm["trades"].append(trade_cm)
     db_save_trade("CM", trade_cm)
     log.info(f"[CM] Partial close @ {close_price:.2f} | +${partial_pnl:.2f}")
@@ -1902,6 +1918,7 @@ def run_strategy_cm():
         "place_order":    place_order_paper,
         "finalize":       finalize_trade_cm,
         "finalize_partial": finalize_partial_cm,
+        "cap_qty":        functools.partial(cap_paper_leverage, strategy="CM"),
         "send_telegram":  send_telegram,
         "ai_validate":    _ai_validate,
         "save_state":     save_state_cm,

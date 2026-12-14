@@ -40,6 +40,7 @@ CONFIG = {
     "use_tp1":            True,   # conservative target (day high/low)
     "use_tp2":            True,   # aggressive target (blowoff range)
     "session_window_min": 120,    # πόσα λεπτά μετά το open ψάχνουμε για setup
+    "min_level_dist_pct": 0.001,  # SL & TP1 τουλάχιστον 0.1% της τιμής μακριά από το entry
 }
 
 # State machine stages
@@ -266,8 +267,34 @@ def _detect_entry(deps, cm, cfg):
     return None
 
 
+_last_rejection = None   # dedup: ίδιο reject σε κάθε tick → ένα log
+
+
+def _log_rejection(msg):
+    global _last_rejection
+    if msg != _last_rejection:
+        log.warning(msg)
+        _last_rejection = msg
+
+
+def _invalid_levels_reason(side, entry, sl, tp1, cfg):
+    """None αν τα επίπεδα είναι έγκυρα, αλλιώς ο λόγος απόρριψης.
+    LONG: sl < entry < tp1 | SHORT: sl > entry > tp1, και |SL−entry|, |TP1−entry|
+    ≥ min_level_dist_pct · entry."""
+    if side == "LONG" and not (sl < entry < tp1):
+        return "LONG requires SL < entry < TP1"
+    if side == "SHORT" and not (sl > entry > tp1):
+        return "SHORT requires SL > entry > TP1"
+    min_dist = entry * cfg.get("min_level_dist_pct", 0.001)
+    if abs(entry - sl) < min_dist:
+        return f"SL distance {abs(entry - sl):,.2f} < min {min_dist:,.2f}"
+    if abs(tp1 - entry) < min_dist:
+        return f"TP1 distance {abs(tp1 - entry):,.2f} < min {min_dist:,.2f}"
+    return None
+
+
 def _build_entry(check, entry_price, cfg):
-    """Φτιάχνει entry με SL και TP1/TP2."""
+    """Φτιάχνει entry με SL και TP1/TP2. None αν τα επίπεδα δεν είναι έγκυρα."""
     side          = check["side"]
     blowoff_level = check["blowoff_level"]
     blowoff_range = abs(check["open_price"] - blowoff_level)
@@ -284,6 +311,13 @@ def _build_entry(check, entry_price, cfg):
         target_b = round(entry_price - blowoff_range, 2)
         # TP1 = κοντινός, TP2 = μακρινός (sort ώστε entry > TP1 > TP2)
         tp1, tp2 = sorted([target_a, target_b], reverse=True)
+
+    # ── Sanity check geometry: αλλιώς η θέση κλείνει στο 1ο tick (ψεύτικο WIN) ──
+    reason = _invalid_levels_reason(side, entry_price, sl, tp1, cfg)
+    if reason:
+        _log_rejection(f"[CM] entry rejected ({side} @ {entry_price:,.2f} SL {sl:,.2f} "
+                       f"TP1 {tp1:,.2f}): {reason}")
+        return None
 
     # Primary TP = TP1 (κοντινός): εκεί κλείνει το 50% + BE
     primary_tp = tp1
@@ -448,6 +482,11 @@ def _execute_entry(deps, state, entry, cm):
         return
     if ai_action in ("REDUCE_SIZE", "DOUBLE_SIZE"):
         qty = round(qty * ai_mult, 4)
+
+    # ── Paper όριο μόχλευσης (qty × entry ≤ balance × MAX_LEVERAGE) ──
+    cap_qty = deps.get("cap_qty")
+    if cap_qty:
+        qty = cap_qty(qty, balance, price)
 
     # ── Place order ──
     oid = place_order(side, qty, price, sl, tp)
