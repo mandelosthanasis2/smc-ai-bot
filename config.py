@@ -52,6 +52,9 @@ RISK_PER_TRADE_B = 0.005   # 0.5% base risk per B trade (×2 → 1% on divergenc
 TAKER_FEE = 0.0006   # 0.06% taker fee per side (Bitget futures)
 SLIPPAGE  = 0.0001   # 0.01% assumed slippage per side
 LEVERAGE = int(os.environ.get("LEVERAGE", 1))
+# Paper sizing: ανώτατη μόχλευση ανά θέση (qty × entry ≤ balance × MAX_LEVERAGE).
+# Κόφτης ασφαλείας για πολύ κοντινά SL, όπου το risk-based qty εκτινάσσεται.
+MAX_LEVERAGE = 20
 
 # ── SMC STRATEGY RULES ───────────────────────────────────────────
 SMC_RULES = {

@@ -908,7 +908,7 @@ def _wh_d(sig, price=None, data=None):
     except: sl=p*.985 if il else p*1.015; d=abs(p-sl); tp1=p+d*2 if il else p-d*2; tp2=p+d*3 if il else p-d*3
     sl=round(sl,2); tp1=round(tp1,2); tp2=round(tp2,2)
     cf=data.get('confluence','normal')=='strong'
-    qty=calc_qty(state_d['balance'],RISK_PER_TRADE*(2 if cf else 1),p,sl)
+    qty=calc_qty(state_d['balance'],RISK_PER_TRADE*(2 if cf else 1),p,sl,strategy="D")
     # ── AI Validator ──────────────────────────────────────────────
     from bot import _ai_validate, rt as _rt, AI_SHADOW_MASTER
     _ai_act,_ai_mult,_ai_res = _ai_validate(
@@ -946,7 +946,7 @@ def _wh_smc(sig, price=None, data=None):
 
     deps = {
         "get_price":       lambda: rt.price,
-        "calc_qty":        calc_qty,
+        "calc_qty":        lambda *a: calc_qty(*a, strategy="SMC"),
         "place_order":     _place,
         "send_telegram":   send_telegram,
         "ai_validate":     _ai_validate,
@@ -986,7 +986,7 @@ def _wh_a(sig, price=None, data=None):
         if sl>=p: sl=round(p*.99,2)
         if sl<p*.985: sl=round(p*.985,2)
         rp=RISK_PER_TRADE*2 if bd else RISK_PER_TRADE
-    qty=calc_qty(state['balance'],rp,p,sl)
+    qty=calc_qty(state['balance'],rp,p,sl,strategy="A")
     hl=fetch_news(); sc,sm=ai_news_score(hl,sig,p,box)
     oid=place_order_paper(sig,qty,p,sl,tp) if _TRADING_MODE_C=='PAPER' else place_order_live(sig,qty,sl,tp)
     if oid:
