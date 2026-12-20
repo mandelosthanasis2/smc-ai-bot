@@ -942,6 +942,51 @@ def save_state_b():
     except (OSError, TypeError) as e:
         log.warning(f"Save state B JSON error: {e}")
 
+# ── Strategy E (Trend Breakout 4H, multi-symbol, PAPER only) ─────
+DEFAULT_STATE_E = {
+    "position": None,          # mirror = positions[0] (για dashboard/DB)
+    "positions": [],           # μία θέση ανά σύμβολο
+    "last_bar": {},            # symbol → open time του τελευταίου επεξεργασμένου κεριού
+    "symbols_status": {},      # symbol → {"text", "time"} για το dashboard
+    "last_signal": "Starting...", "last_signal_time": "",
+    "trades": [], "balance": 10000.0, "pnl_total": 0.0,
+    "wins": 0, "losses": 0, "current_price": 0.0,
+    "last_cycle": "", "errors": [],
+}
+
+SAVED_STATE_E = {
+    "balance": 10000.0, "pnl_total": 0.0, "wins": 0, "losses": 0,
+    "position": None, "trades": [],
+}
+
+STATE_FILE_E = "/app/bot_state_e.json"
+
+def load_state_e():
+    db = db_load_state("E")
+    if db:
+        merged = {**DEFAULT_STATE_E, **db}
+        if not isinstance(merged.get("positions"), list):
+            merged["positions"] = [merged["position"]] if merged.get("position") else []
+        log.info(f"State E from DB: ${merged['balance']:.2f} W{merged['wins']}/L{merged['losses']} "
+                 f"open={len(merged['positions'])}")
+        return merged
+    try:
+        if os.path.exists(STATE_FILE_E):
+            with open(STATE_FILE_E) as f: saved = json.load(f)
+            return {**DEFAULT_STATE_E, **saved}
+    except (OSError, ValueError, TypeError) as e:
+        log.warning(f"Load state E error: {e}")
+    return copy.deepcopy({**DEFAULT_STATE_E, **SAVED_STATE_E})
+
+def save_state_e():
+    snap = snapshot_state("E")   # consistent copy under lock; I/O below is lock-free
+    db_save_state("E", snap)
+    try:
+        with open(STATE_FILE_E, "w") as f:
+            json.dump(snap, f, indent=2, default=str)
+    except (OSError, TypeError) as e:
+        log.warning(f"Save state E error: {e}")
+
 # =================================================================
 # DB INIT + SEED (τρέχει μία φορά στο startup)
 # =================================================================
@@ -951,6 +996,7 @@ seed_if_empty("B", SAVED_STATE_B)
 seed_if_empty("C", SAVED_STATE_C)
 seed_if_empty("D", SAVED_STATE_D)
 seed_if_empty("SMC", SAVED_STATE_SMC)
+seed_if_empty("E", SAVED_STATE_E)
 
 state   = load_state()
 state["running"] = True
@@ -959,6 +1005,7 @@ state_c = load_state_c()
 state_d = load_state_d()
 state_cm = load_state_cm()
 state_smc = load_state_smc()
+state_e = load_state_e()
 
 # =================================================================
 # THREAD SAFETY — per-strategy locks
@@ -980,6 +1027,7 @@ state_lock_c   = threading.RLock()
 state_lock_d   = threading.RLock()
 state_lock_cm  = threading.RLock()
 state_lock_smc = threading.RLock()
+state_lock_e   = threading.RLock()
 
 _STATE_REGISTRY = {
     "A":   (state,     state_lock),
@@ -988,6 +1036,7 @@ _STATE_REGISTRY = {
     "D":   (state_d,   state_lock_d),
     "CM":  (state_cm,  state_lock_cm),
     "SMC": (state_smc, state_lock_smc),
+    "E":   (state_e,   state_lock_e),
 }
 
 def snapshot_state(name):
@@ -2081,6 +2130,93 @@ def check_position_d(price):
         finalize_trade_d(sl, result, note)
 
 # =================================================================
+# STRATEGY E - Trend Breakout 4H (multi-symbol, PAPER only)
+# =================================================================
+# ΣΗΜΑΝΤΙΚΟ: η E ΔΕΝ έχει live path. Τίποτα εδώ δεν στέλνει εντολή στο exchange
+# (μόνο public market data). Αν μπει "E" στο LIVE_STRATEGIES, αγνοείται.
+
+def get_candles_symbol(symbol, granularity, limit=1000):
+    """Κεριά για οποιοδήποτε σύμβολο (public). Αύξουσα σειρά, όπως το get_candles."""
+    r = bitget_get("/api/v2/mix/market/candles", {
+        "symbol": symbol, "productType": BITGET_PROD_TYPE,
+        "granularity": granularity, "limit": str(limit),
+    })
+    out = []
+    for c in r.get("data", []) or []:
+        try:
+            out.append({"time": int(c[0]), "open": float(c[1]), "high": float(c[2]),
+                        "low": float(c[3]), "close": float(c[4]), "volume": float(c[5])})
+        except (ValueError, TypeError, IndexError):
+            pass
+    out.sort(key=lambda x: x["time"])
+    return out
+
+def get_price_symbol(symbol):
+    """Τελευταία τιμή (public ticker). 0.0 αν δεν βρεθεί."""
+    r = bitget_get("/api/v2/mix/market/ticker", {"symbol": symbol, "productType": BITGET_PROD_TYPE})
+    try:
+        d = r.get("data") or []
+        d = d[0] if isinstance(d, list) else d
+        return float(d.get("lastPr") or 0)
+    except (AttributeError, IndexError, TypeError, ValueError):
+        return 0.0
+
+def finalize_trade_e(price, result, note="", pos=None):
+    if pos is None:
+        pos = state_e.get("position")
+    if not pos: return
+    gross = round(((price-pos["entry"]) if pos["type"]=="LONG" else (pos["entry"]-price))*pos["qty"], 2)
+    cf  = cost_fields(pos, price, gross)   # pnl = NET (fees+slippage)
+    pnl = cf["pnl"]
+    if result == "WIN" and pnl <= 0:       # τα fees έφαγαν το μικρό κέρδος
+        result = "LOSS"
+    trade_e = {
+        "type": pos["type"], "symbol": pos.get("symbol", ""),
+        "entry": pos["entry"], "close": price,
+        "pnl": pnl, "result": result,
+        "time": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M"),
+        "note": note, "divergence": False,
+        "ai_action": "", "ai_confidence": 0, "ai_reasoning": "", "ai_shadow_mode": False,
+    }
+    trade_e.update(cf)
+    with state_lock_e:
+        state_e["pnl_total"] = round(state_e["pnl_total"]+pnl, 2)
+        state_e["balance"]   = round(state_e["balance"]  +pnl, 2)
+        if result == "WIN":    state_e["wins"]   += 1
+        elif result == "LOSS": state_e["losses"] += 1
+        state_e["trades"].append(trade_e)
+        wins=state_e["wins"]; losses=state_e["losses"]; bal=state_e["balance"]
+        positions = state_e.get("positions")
+        if isinstance(positions, list) and pos in positions:
+            positions.remove(pos)
+        state_e["position"] = state_e["positions"][0] if state_e.get("positions") else None
+    emoji = "✅" if result=="WIN" else "❌"
+    db_save_trade("E", trade_e)
+    send_telegram(
+        f"{emoji} <b>[E] {note or result}</b> (paper)\n"
+        f"PnL: {'+' if pnl>=0 else ''}${pnl:.2f}\n"
+        f"Balance: ${bal:,.2f}\n"
+        f"W/L: {wins}W/{losses}L"
+    )
+    save_state_e()
+
+def run_strategy_e():
+    """Strategy E (Trend Breakout 4H) — καλεί το αυτόνομο module."""
+    from strategies import strategy_e
+    deps = {
+        "fetch_candles":  get_candles_symbol,
+        "fetch_price":    get_price_symbol,
+        "calc_qty":       functools.partial(calc_qty, strategy="E"),
+        "finalize":       finalize_trade_e,
+        "send_telegram":  send_telegram,
+        "save_state":     save_state_e,
+        "risk_per_trade": RISK_PER_TRADE_E,
+        "symbols":        STRATEGY_E_SYMBOLS,
+        "lock":           state_lock_e,
+    }
+    strategy_e.on_tick(deps, state_e)
+
+# =================================================================
 # BOT LOOP
 # =================================================================
 
@@ -2093,6 +2229,12 @@ def bot_loop():
     log.info(f"  Balance C: ${state_c['balance']:.2f}")
     log.info(f"  Balance D: ${state_d['balance']:.2f}")
     log.info("=" * 45)
+
+    log.info(f"  Strategy E: {'ON' if STRATEGY_E_ENABLED else 'OFF'} (PAPER) | "
+             f"symbols={','.join(STRATEGY_E_SYMBOLS)} | risk={RISK_PER_TRADE_E*100:.1f}%")
+    if "E" in LIVE_STRATEGIES:
+        log.warning("[SAFETY] 'E' είναι στο LIVE_STRATEGIES αλλά η Strategy E δεν έχει "
+                    "live path — συνεχίζει PAPER.")
 
     rt.load_history()
     rt.start_websocket()
@@ -2192,6 +2334,19 @@ def bot_loop():
                 except Exception as e:
                     log.error(f"Strategy SMC error: {e}")
             save_state_smc()
+
+            # Strategy E: Trend Breakout 4H (PAPER). Κάθε κύκλο ελέγχει stops·
+            # κεριά κατεβάζει μόνο όταν κλείσει νέο 4H κερί.
+            if STRATEGY_E_ENABLED:
+                state_e["last_cycle"] = now_str
+                try:
+                    run_strategy_e()
+                except Exception as e:
+                    log.error(f"Strategy E error: {e}")
+                    with state_lock_e:
+                        state_e["errors"].append(f"{now.strftime('%H:%M')} {str(e)[:80]}")
+                        state_e["errors"] = state_e["errors"][-ERROR_HISTORY_LIMIT:]
+                save_state_e()
 
         except Exception as e:  # broad on purpose: scheduler loop must never crash
             log.error(f"Main loop error: {e}")
