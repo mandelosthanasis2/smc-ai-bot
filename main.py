@@ -452,6 +452,7 @@ def sb(active='a', username='', role=''):
         ('c','#ff7c3f','C','1H Box + Webhook'),
         ('cm','#00d4c8','CM','Check Mark Pattern'),
         ('smc','#f5c518','SMC','OB + FVG + CHoCH'),
+        ('e','#22c55e','E','Trend Breakout 4H'),
     ]
     sh = ''
     for k,c,l,d in strats:
@@ -473,7 +474,7 @@ def sb(active='a', username='', role=''):
 </div>'''
 
 def mn(active='a'):
-    items = [('/', 'a','A'),('/b','b','B'),('/c','c','C'),('/cm','cm','CM'),('/smc','smc','SMC'),('/analytics','analytics','📈'),('/coach','coach','📚'),('/settings','settings','⚙')]
+    items = [('/', 'a','A'),('/b','b','B'),('/c','c','C'),('/cm','cm','CM'),('/smc','smc','SMC'),('/e','e','E'),('/analytics','analytics','📈'),('/coach','coach','📚'),('/settings','settings','⚙')]
     h = '<nav class="mn"><div class="mn-in">'
     for href,k,l in items:
         h += f'<a href="{href}" class="{"on" if active==k else ""}">{l}</a>'
@@ -599,7 +600,8 @@ TMPL = """<!DOCTYPE html>
       {% else %}
       <div class="pr"><span class="pk">Stop Loss</span><span class="pv tr">${{ "{:,.2f}".format(position.sl) }}</span></div>
       {% endif %}
-      <div class="pr"><span class="pk">Size (BTC)</span><span class="pv">{{ position.qty }}</span></div>
+      {% if position.symbol is defined %}<div class="pr"><span class="pk">Symbol</span><span class="pv">{{ position.symbol }}</span></div>{% endif %}
+      <div class="pr"><span class="pk">Size{{ "" if position.symbol is defined else " (BTC)" }}</span><span class="pv">{{ position.qty }}</span></div>
       <div class="pr"><span class="pk">Opened</span><span class="pv td">{{ position.time }}</span></div>
       {% if position.has_divergence %}<div class="pr"><span class="pk">Divergence</span><span class="pv ty">🔥 DOUBLE</span></div>{% endif %}
       {% if position.has_confluence %}<div class="pr"><span class="pk">Confluence</span><span class="pv tte">🔥 Strong</span></div>{% endif %}
@@ -662,6 +664,32 @@ TMPL = """<!DOCTYPE html>
     </div>
 
     <div style="margin-top:8px;font-size:10px;color:var(--t3)">Μετά το entry, περνά από τον AI Validator (trend, OB, FVG, volume, news, knowledge base) για την τελική απόφαση GO/SKIP/DOUBLE/REDUCE.</div>
+  </div>
+</div>
+{% endif %}
+
+{% if strategy_id == 'E' %}
+<div class="cd" style="margin-top:10px">
+  <div class="cd-hd"><div class="cd-tt">📡 Κατάσταση ανά σύμβολο</div></div>
+  <div class="cd-bd" style="padding:14px;font-size:12px;line-height:1.7;color:var(--t2)">
+    {% if symbols_status %}{% for sym, st in symbols_status.items() %}
+    <div style="margin-bottom:8px"><b style="color:var(--t1)">{{ sym }}</b> — {{ st.text }} <span class="td" style="font-size:10px">{{ st.time }}</span></div>
+    {% endfor %}{% else %}<div class="td">Αναμονή για το πρώτο κλείσιμο 4H…</div>{% endif %}
+  </div>
+</div>
+<div class="cd" style="margin-top:10px">
+  <div class="cd-hd"><div class="cd-tt">📖 Πώς δουλεύει η E</div></div>
+  <div class="cd-bd" style="padding:16px;font-size:12px;line-height:1.7;color:var(--t2)">
+    <p style="margin-bottom:12px">Ακολούθηση τάσης με <b style="color:var(--t1)">breakout</b> σε κεριά 4H (τύπου Turtle). Τα σήματα τα βγάζει το ίδιο το bot από τα κεριά του Bitget — χωρίς TradingView.</p>
+    <div style="margin-bottom:10px"><div style="color:#22c55e;font-weight:600;margin-bottom:4px">1️⃣ ΤΑΣΗ</div>
+      <div style="color:var(--t3)">Κλείσιμο πάνω από EMA200 → μόνο LONG. Κάτω → μόνο SHORT.</div></div>
+    <div style="margin-bottom:10px"><div style="color:#22c55e;font-weight:600;margin-bottom:4px">2️⃣ ΕΙΣΟΔΟΣ</div>
+      <div style="color:var(--t3)">Κλείσιμο 4H πάνω από το υψηλότερο των 20 προηγούμενων κεριών (LONG) ή κάτω από το χαμηλότερο (SHORT). Stop 2 × ATR(20).</div></div>
+    <div style="margin-bottom:10px"><div style="color:#22c55e;font-weight:600;margin-bottom:4px">3️⃣ ΕΞΟΔΟΣ</div>
+      <div style="color:var(--t3)">Χωρίς στόχο. Κλείνει όταν το 4H κλείσει κάτω από το χαμηλότερο των 10 προηγούμενων κεριών (LONG) ή πάνω από το υψηλότερο (SHORT), ή στο stop.</div></div>
+    <div style="margin-top:12px;padding:10px;background:rgba(34,197,94,.08);border-radius:6px;border:1px solid rgba(34,197,94,.2)">
+      <div style="font-size:11px;color:var(--t3)">⚙️ <b style="color:var(--t1)">Ρυθμίσεις:</b> BTC · ETH · SOL · Risk 1% ανά trade · μία θέση ανά σύμβολο · PAPER only · χωρίς AI Validator</div>
+    </div>
   </div>
 </div>
 {% endif %}
@@ -802,6 +830,7 @@ def render_dash(active, api_url, sc, s, extra={}):
         last_cycle=s.get('last_cycle',''),
         position=s.get('position'),
         positions=s.get('positions'),
+        symbols_status=s.get('symbols_status'),
         box=s.get('box'),
         current_price=s.get('current_price',0),
         trades=s.get('trades',[]),
@@ -882,6 +911,16 @@ def strategy_smc_page():
 @app.route('/api/smc')
 @login_required
 def api_smc(): return jsonify(snapshot_state('SMC'))
+
+@app.route('/e')
+@login_required
+def strategy_e_page():
+    s = snapshot_state('E'); s['box'] = None
+    return render_dash('e','/api/e','g', s)
+
+@app.route('/api/e')
+@login_required
+def api_e(): return jsonify(snapshot_state('E'))
 
 
 # ── WEBHOOKS (no login) ──────────────────────────────────────

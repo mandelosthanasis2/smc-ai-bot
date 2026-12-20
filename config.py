@@ -48,6 +48,14 @@ RISK_PER_TRADE = 0.02   # 2% risk per trade (Strategies A / C / SMC / CM)
 # higher pushed max drawdown past ~25% / margin-call territory). Kept separate
 # from the global RISK_PER_TRADE so tuning B never silently changes the others.
 RISK_PER_TRADE_B = 0.005   # 0.5% base risk per B trade (×2 → 1% on divergence)
+# Strategy E (Trend Breakout 4H) — δική της ρύθμιση ρίσκου, ανεξάρτητη από τις άλλες.
+# 1% ανά trade, έως 3 ταυτόχρονα σύμβολα (BTC/ETH/SOL). PAPER only προς το παρόν.
+RISK_PER_TRADE_E   = float(os.environ.get("RISK_PER_TRADE_E", "0.01"))
+STRATEGY_E_ENABLED = os.environ.get("STRATEGY_E_ENABLED", "true").lower() == "true"
+STRATEGY_E_SYMBOLS = tuple(
+    s.strip().upper() for s in os.environ.get("STRATEGY_E_SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT").split(",")
+    if s.strip()
+)
 # Paper-P&L costs, per side (applied on entry AND exit notional). Change here only.
 TAKER_FEE = 0.0006   # 0.06% taker fee per side (Bitget futures)
 SLIPPAGE  = 0.0001   # 0.01% assumed slippage per side
